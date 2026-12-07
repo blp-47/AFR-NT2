@@ -520,10 +520,11 @@ function refreshFbStatus() {
 
 // -------- Constantes --------
 const ALLEES   = ['A','B','C','D','E','F','G','H','I','J','K','L'];
-// Rangées contenant des mâles : toutes les allées (A à L) sont remplies
-// et utilisées → toutes comptées dans les calculs globaux et les priorités.
-// Pour exclure une allée plus tard : la retirer de ALLEES_AVEC_MALES.
-const ALLEES_AVEC_MALES = ['A','B','C','D','E','F','G','H','I','J','K','L'];
+// Rangées contenant des mâles : A à H (H partiellement remplie).
+// I, J, K et L n'ont plus de mâles (07/12/2026) : elles restent consultables,
+// mais sont exclues des calculs globaux et des priorités du matin.
+// Pour réintégrer une allée plus tard : l'ajouter à ALLEES_AVEC_MALES.
+const ALLEES_AVEC_MALES = ['A','B','C','D','E','F','G','H'];
 const ALLEES_SANS_MALES = ALLEES.filter(a => !ALLEES_AVEC_MALES.includes(a));
 const ALLEES_CALCUL_GLOBAL = ALLEES_AVEC_MALES;
 function compteGlobal(allee) { return ALLEES_CALCUL_GLOBAL.includes(allee); }
@@ -731,6 +732,16 @@ function getTauxForDate(date, allee) {
   return Math.round(evalues / actifs * 100);
 }
 
+// Nombre de mâles présents dans une allée (cages mâles non déclarées vides)
+function nbMalesAllee(allee) {
+  const vides = cagesVides[allee] || new Set();
+  let n = 0;
+  for (let i = 1; i <= NB_CAGES; i++) {
+    if (!FEMELLES.has(i) && !vides.has(i)) n++;
+  }
+  return n;
+}
+
 // Calcule le score de priorité pour chaque allée active
 // Score = moyenne du taux sur les 3 derniers jours (plus c'est bas, plus c'est prioritaire)
 let priorityScores = {}; // { allee: { avgTaux, daysWithData, rank } }
@@ -759,6 +770,10 @@ async function computePriorities() {
 
   const scores = {};
   for (const al of ALLEES_ACTIVES) {
+    // Nombre de mâles réellement présents (cages non vides) : une allée
+    // sans aucun mâle n'est jamais proposée dans les priorités.
+    const nbMales = nbMalesAllee(al);
+    if (nbMales === 0) continue;
     let total = 0, days = 0;
     for (const d of dates) {
       const t = getTauxForDate(d, al);
@@ -766,11 +781,11 @@ async function computePriorities() {
     }
     // Si aucune donnée sur 3 jours → priorité maximale
     const avgTaux = days > 0 ? Math.round(total / days) : -1;
-    scores[al] = { avgTaux, daysWithData: days };
+    scores[al] = { avgTaux, daysWithData: days, nbMales };
   }
 
   // Trier : les allées avec avgTaux le plus bas sont prioritaires
-  const sorted = [...ALLEES_ACTIVES].sort((a, b) => scores[a].avgTaux - scores[b].avgTaux);
+  const sorted = ALLEES_ACTIVES.filter(al => scores[al]).sort((a, b) => scores[a].avgTaux - scores[b].avgTaux);
   sorted.forEach((al, idx) => {
     scores[al].rank = idx + 1; // 1 = plus prioritaire
   });
@@ -788,7 +803,7 @@ function getPrioClass(rank, isActive) {
 function getPrioLabel(allee, isActive) {
   if (!isActive) return '—';
   const s = priorityScores[allee];
-  if (!s) return '?';
+  if (!s) return cagesVides[allee] && nbMalesAllee(allee) === 0 ? 'VIDE' : '?';
   if (s.daysWithData === 0) return 'PRIO';
   if (s.rank <= 4) return `#${s.rank} ${s.avgTaux}%`;
   return `${s.avgTaux}%`;
@@ -1309,7 +1324,9 @@ function renderMain() {
     const s = priorityScores[al];
     const chipClass = s.rank <= 2 ? 'prio-chip-1' : (s.rank <= 3 ? 'prio-chip-2' : 'prio-chip-3');
     const taux = s.daysWithData > 0 ? ` (moy. ${s.avgTaux}%)` : ' (nouveau)';
-    return `<span class="prio-chip ${chipClass}" onclick="selectAllee('${al}')" title="Allée ${al} — taux moyen 3j : ${s.avgTaux}%">Allée ${al}${taux}</span>`;
+    // Allée partiellement remplie : on affiche le nombre de mâles présents
+    const males = s.nbMales < NB_MALES ? ` · ${s.nbMales} mâle${s.nbMales > 1 ? 's' : ''}` : '';
+    return `<span class="prio-chip ${chipClass}" onclick="selectAllee('${al}')" title="Allée ${al} — taux moyen 3j : ${s.avgTaux}% — ${s.nbMales} mâles présents">Allée ${al}${taux}${males}</span>`;
   }).join('');
 
   const bannerHtml = top4.length > 0 ? `
